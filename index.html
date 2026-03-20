@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="FitTrack">
+<meta name="theme-color" content="#0a1628">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>FitTrack</title>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,700;1,700&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Outfit',sans-serif;color:#fff;min-height:100vh;overflow-x:hidden;
+padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom);
+-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;overscroll-behavior:none}
+input,textarea,select,button{font-family:'Outfit',sans-serif}
+input,textarea{-webkit-user-select:text;user-select:text}
+input:focus,select:focus,textarea:focus{border-color:rgba(111,237,214,0.4)!important;outline:none}
+input::placeholder,textarea::placeholder{color:rgba(255,255,255,0.2)}
+button{cursor:pointer;border:none}
+button:active{transform:scale(0.97)}
+::-webkit-scrollbar{width:4px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.1);border-radius:4px}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,80%,100%{opacity:.25;transform:scale(.8)}40%{opacity:1;transform:scale(1.1)}}
+@media(max-width:480px){.tl{display:none!important}}
+.c{background:rgba(255,255,255,0.04);border-radius:18px;padding:22px 20px;border:1px solid rgba(255,255,255,0.06);backdrop-filter:blur(10px)}
+.i{background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:12px 16px;color:#fff;font-size:15px;outline:none;width:100%;transition:border-color .2s}
+.lb{font-size:12px;color:rgba(255,255,255,0.4);text-transform:uppercase;letter-spacing:1.5px;margin-bottom:6px;display:block}
+input[type=range]{-webkit-appearance:none;background:rgba(255,255,255,0.1);border-radius:8px;outline:none;height:6px;width:100%;cursor:pointer}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;border-radius:50%;background:#F0B27A;cursor:pointer;box-shadow:0 2px 8px rgba(240,178,122,0.4)}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/*══════════════════════════════════════════════════
+  FITTRACK - Complete Rewrite
+  Triple-storage: localStorage + IndexedDB + cookie
+══════════════════════════════════════════════════*/
+
+/* ═══ STORAGE ENGINE ═══ */
+const DB={
+  LS_KEY:'ft_data',
+  LS_THEME:'ft_theme',
+  CK_KEY:'ft_backup',
+
+  /* localStorage */
+  lsGet(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},
+  lsSet(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}},
+
+  /* cookie (survives when localStorage is wiped) */
+  ckSet(k,v){try{const d=new Date();d.setFullYear(d.getFullYear()+5);
+  const s=JSON.stringify(v);if(s.length<3800){document.cookie=k+'='+encodeURIComponent(s)+';expires='+d.toUTCString()+';path=/;SameSite=Lax'}}catch{}},
+  ckGet(k){try{const m=document.cookie.match(new RegExp('(?:^|; )'+k+'=([^;]*)'));return m?JSON.parse(decodeURIComponent(m[1])):null}catch{return null}},
+
+  /* IndexedDB */
+  _db:null,
+  idbOpen(){
+    if(this._db)return Promise.resolve(this._db);
+    return new Promise((ok,fail)=>{
+      const r=indexedDB.open('FitTrack',1);
+      r.onupgradeneeded=e=>{const d=e.target.result;if(!d.objectStoreNames.contains('s'))d.createObjectStore('s')};
+      r.onsuccess=e=>{this._db=e.target.result;ok(this._db)};
+      r.onerror=()=>fail()})},
+  async idbSet(k,v){try{const d=await this.idbOpen();const t=d.transaction('s','readwrite');t.objectStore('s').put(JSON.stringify(v),k)}catch{}},
+  async idbGet(k){try{const d=await this.idbOpen();return new Promise(ok=>{const t=d.transaction('s','readonly');const r=t.objectStore('s').get(k);r.onsuccess=()=>{try{ok(JSON.parse(r.result))}catch{ok(null)}};r.onerror=()=>ok(null)})}catch{return null}},
+
+  /* Save to ALL stores */
+  saveData(data){this.lsSet(this.LS_KEY,data);this.idbSet('data',data);
+  /* cookie: save only essential profile data (cookies have size limits) */
+  const mini={p:data.profile,ak:data.apiKey||''};this.ckSet(this.CK_KEY,mini)},
+  saveTheme(t){this.lsSet(this.LS_THEME,t);this.idbSet('theme',t)},
+
+  /* Load: try localStorage → IndexedDB → cookie */
+  async loadData(defaults){
+    let d=this.lsGet(this.LS_KEY);
+    if(d&&(d.profile?.name||d.profile?.startWeight||d.entries?.length>0))return d;
+    d=await this.idbGet('data');
+    if(d&&(d.profile?.name||d.profile?.startWeight||d.entries?.length>0))return d;
+    /* cookie fallback - only has profile+apikey */
+    const ck=this.ckGet(this.CK_KEY);
+    if(ck&&ck.p&&(ck.p.name||ck.p.startWeight)){const r=JSON.parse(JSON.stringify(defaults));r.profile=ck.p;if(ck.ak)r.apiKey=ck.ak;return r}
+    return JSON.parse(JSON.stringify(defaults))},
+  async loadTheme(defaults){
+    let t=this.lsGet(this.LS_THEME);if(t&&t.bg)return t;
+    t=await this.idbGet('theme');if(t&&t.bg)return t;
+    return JSON.parse(JSON.stringify(defaults))}
+};
+
+/* ═══ DEFAULTS ═══ */
+const DEF_DATA={profile:{name:'',startWeight:'',goalWeight:'',height:'',unit:'kg',dailyCal:2000,age:'',gender:'male',activity:'moderate'},entries:[],meals:[],waterLog:{},savedPlans:[],apiKey:''};
+const DEF_THEME={bg:'ocean',accent:'#6FEDD6',aiColor:'#BB8FCE',uiScale:1};
+
+const BG=[
+{k:'ocean',l:'Ocean Night',c:['#0a1628','#0f2030','#132a3e','#0a1628'],o1:'rgba(111,237,214,0.08)',o2:'rgba(68,215,182,0.06)'},
+{k:'midnight',l:'Midnight',c:['#0b0d1a','#111433','#0d1025','#0b0d1a'],o1:'rgba(99,102,241,0.08)',o2:'rgba(79,70,229,0.06)'},
+{k:'charcoal',l:'Charcoal',c:['#141414','#1a1a1a','#1f1f1f','#141414'],o1:'rgba(255,255,255,0.04)',o2:'rgba(255,255,255,0.03)'},
+{k:'forest',l:'Forest',c:['#0a1a10','#0f2618','#132e1c','#0a1a10'],o1:'rgba(52,211,153,0.08)',o2:'rgba(16,185,129,0.06)'},
+{k:'plum',l:'Plum',c:['#1a0a20','#24102e','#2d1538','#1a0a20'],o1:'rgba(192,132,252,0.08)',o2:'rgba(168,85,247,0.06)'},
+{k:'ember',l:'Ember',c:['#1a0f0a','#261510','#301a14','#1a0f0a'],o1:'rgba(251,146,60,0.08)',o2:'rgba(239,68,68,0.05)'},
+{k:'arctic',l:'Arctic',c:['#0a1520','#0f1f30','#0a2535','#0a1520'],o1:'rgba(56,189,248,0.08)',o2:'rgba(14,165,233,0.06)'},
+{k:'amoled',l:'AMOLED',c:['#000000','#050505','#080808','#000000'],o1:'rgba(255,255,255,0.03)',o2:'rgba(255,255,255,0.02)'}];
+const AIC=[{h:'#BB8FCE',l:'Lavender'},{h:'#FF6B9D',l:'Pink'},{h:'#5DADE2',l:'Sky'},{h:'#6FEDD6',l:'Mint'},{h:'#F0B27A',l:'Peach'},{h:'#E74C3C',l:'Rose'},{h:'#F4D03F',l:'Gold'},{h:'#00D2FF',l:'Cyan'},{h:'#FF8A5C',l:'Coral'},{h:'#2ECC71',l:'Green'}];
+const PRESETS=[{n:'Chicken Breast (150g)',cal:248,p:46,ca:0,f:5},{n:'Brown Rice (1 cup)',cal:216,p:5,ca:45,f:2},{n:'Egg (1 large)',cal:72,p:6,ca:0,f:5},{n:'Banana',cal:105,p:1,ca:27,f:0},{n:'Greek Yogurt (170g)',cal:100,p:17,ca:6,f:1},{n:'Salmon Fillet (150g)',cal:280,p:39,ca:0,f:13},{n:'Oatmeal (1 cup)',cal:154,p:5,ca:27,f:3},{n:'Apple',cal:95,p:0,ca:25,f:0},{n:'Broccoli (1 cup)',cal:55,p:4,ca:11,f:1},{n:'Almonds (28g)',cal:164,p:6,ca:6,f:14}];
+const MOODS=[{e:'😴',l:'Tired',c:'#BB8FCE'},{e:'😰',l:'Stressed',c:'#E74C3C'},{e:'😊',l:'Happy',c:'#F4D03F'},{e:'🤢',l:'Bloated',c:'#45B39D'},{e:'💪',l:'Energetic',c:'#6FEDD6'},{e:'😋',l:'Craving',c:'#F0B27A'},{e:'🤒',l:'Unwell',c:'#5DADE2'},{e:'😐',l:'Low mood',c:'#AEB6BF'}];
+const ACTS=[{k:'sedentary',l:'Sedentary',d:'No exercise',f:1.2},{k:'light',l:'Light',d:'1-3 days/week',f:1.375},{k:'moderate',l:'Moderate',d:'3-5 days/week',f:1.55},{k:'active',l:'Active',d:'6-7 days/week',f:1.725},{k:'very_active',l:'Very Active',d:'Hard + physical job',f:1.9}];
+const TABS=['Dashboard','Weight','Meals','Water','AI Coach','Profile','Settings'];
+const TICO=['📊','⚖️','🥗','💧','🤖','👤','⚙️'];
+
+/* ═══ STATE ═══ */
+let D,T,tab=0,presets=false,saved=false,moods=false,selMoods=[],aiMsg=[{r:'a',t:"Hey! 👋 I'm your AI nutrition coach. Tell me how you're feeling and I'll suggest foods or build a meal plan.\n\nTap a mood, use quick prompts, or just type!"}],aiLoad=false;
+
+/* ═══ HELPERS ═══ */
+const td=()=>new Date().toISOString().split('T')[0];
+const h2r=(h,a)=>{const r=parseInt(h.slice(1,3),16),g=parseInt(h.slice(3,5),16),b=parseInt(h.slice(5,7),16);return`rgba(${r},${g},${b},${a})`};
+const dk=(h,a=40)=>{let r=parseInt(h.slice(1,3),16)-a,g=parseInt(h.slice(3,5),16)-a,b=parseInt(h.slice(5,7),16)-a;return'#'+[r,g,b].map(v=>Math.max(0,v).toString(16).padStart(2,'0')).join('')};
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function bmiC(w,h){if(!w||!h)return null;return(w/((h/100)**2)).toFixed(1)}
+function bmiCat(v){if(!v)return'';const n=+v;return n<18.5?'Underweight':n<25?'Normal':n<30?'Overweight':'Obese'}
+function bmiCol(v){if(!v)return'#888';const n=+v;return n<18.5?'#5DADE2':n<25?'#2ECC71':n<30?'#F39C12':'#E74C3C'}
+function calcTDEE(w,h,a,g,act){if(!w||!h||!a)return null;w=+w;h=+h;a=+a;if(!w||!h||!a)return null;let b=10*w+6.25*h-5*a+(g==='female'?-161:5);const f=(ACTS.find(l=>l.k===act)||ACTS[2]).f;const t=Math.round(b*f);return{bmr:Math.round(b),tdee:t,m:t,ml:Math.round(t-250),l:Math.round(t-500),al:Math.round(t-750)}}
+
+/* computed values */
+function comp(){
+const p=D.profile,en=[...D.entries].sort((a,b)=>b.date.localeCompare(a.date));
+const lw=en.length?en[0].weight:+p.startWeight||0;
+const sw=+p.startWeight||lw,gw=+p.goalWeight||0,lost=sw-lw,rem=lw-gw,ttl=sw-gw;
+const pct=ttl>0?Math.max(0,Math.min(100,(lost/ttl)*100)):0;
+const cb=bmiC(lw,+p.height);
+const tm=D.meals.filter(m=>m.date===td());
+const tc=tm.reduce((s,m)=>s+(m.cal||0),0),tp=tm.reduce((s,m)=>s+(m.p||0),0),tca=tm.reduce((s,m)=>s+(m.ca||0),0),tf=tm.reduce((s,m)=>s+(m.f||0),0);
+const wt=D.waterLog[td()]||0,dc=+p.dailyCal||2000;
+const tdee=calcTDEE(lw||p.startWeight,p.height,p.age,p.gender,p.activity);
+return{lw,sw,gw,lost,rem,pct,cb,tm,tc,tp,tca,tf,wt,dc,tdee,en}}
+
+/* ═══ SAVE WRAPPERS ═══ */
+function sv(){DB.saveData(D)}
+function svt(){DB.saveTheme(T)}
+
+/* ═══ SVG HELPERS ═══ */
+function svgCircle(v,mx,sz,col,lb,sub){
+const p=Math.min(v/mx,1),r=(sz-10)/2,ci=2*Math.PI*r;
+return`<div style="display:flex;flex-direction:column;align-items:center;gap:4px"><svg width="${sz}" height="${sz}"><circle cx="${sz/2}" cy="${sz/2}" r="${r}" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="6"/><circle cx="${sz/2}" cy="${sz/2}" r="${r}" fill="none" stroke="${col}" stroke-width="6" stroke-dasharray="${ci*p} ${ci}" stroke-linecap="round" transform="rotate(-90 ${sz/2} ${sz/2})" style="transition:stroke-dasharray .6s"/><text x="${sz/2}" y="${sz/2-4}" text-anchor="middle" fill="#fff" font-size="16" font-weight="700" font-family="Outfit">${Math.round(v)}</text><text x="${sz/2}" y="${sz/2+12}" text-anchor="middle" fill="rgba(255,255,255,0.45)" font-size="8" font-family="Outfit">${esc(sub)}</text></svg><span style="font-size:11px;color:rgba(255,255,255,0.5);letter-spacing:1px;text-transform:uppercase">${esc(lb)}</span></div>`}
+
+function svgChart(entries,gw,ac){
+if(entries.length<2)return'';
+const s=[...entries].sort((a,b)=>a.date.localeCompare(b.date)).slice(-30);
+const ws=s.map(e=>e.weight),mn=Math.min(...ws,gw||Infinity)-2,mx=Math.max(...ws)+2,rng=mx-mn||1,w=100,h=40;
+const pts=s.map((e,i)=>`${(i/(s.length-1))*w},${h-((e.weight-mn)/rng)*h}`).join(' ');
+let o=`<svg viewBox="-2 -2 ${w+4} ${h+4}" style="width:100%;height:80px"><defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${ac}" stop-opacity=".4"/><stop offset="100%" stop-color="${ac}" stop-opacity="0"/></linearGradient></defs>`;
+const gy=gw?h-((gw-mn)/rng)*h:null;
+if(gy!==null&&gy>=0&&gy<=h)o+=`<line x1="0" y1="${gy}" x2="${w}" y2="${gy}" stroke="#F0B27A" stroke-width=".5" stroke-dasharray="2,2"/>`;
+o+=`<polygon points="0,${h} ${pts} ${w},${h}" fill="url(#cg)"/><polyline points="${pts}" fill="none" stroke="${ac}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+s.forEach((e,i)=>{const x=(i/(s.length-1))*w,y=h-((e.weight-mn)/rng)*h;o+=`<circle cx="${x}" cy="${y}" r="1.5" fill="${ac}"/>`});
+return o+'</svg>'}
+
+/* ═══ MARKDOWN ═══ */
+function md(t){return t.split('\n').map(l=>{const s=l.trim();if(!s)return'<br>';
+if(s.startsWith('### '))return`<div style="font-weight:700;font-size:15px;color:#6FEDD6;margin-top:14px;margin-bottom:4px">${s.slice(4)}</div>`;
+if(s.startsWith('## '))return`<div style="font-weight:800;font-size:17px;color:#fff;margin-top:18px;margin-bottom:6px">${s.slice(3)}</div>`;
+if(s.startsWith('# '))return`<div style="font-weight:800;font-size:20px;margin-top:20px;margin-bottom:8px">${s.slice(2)}</div>`;
+if(/^[-•*]\s/.test(s))return`<div style="display:flex;gap:8px;margin-left:4px;margin-bottom:3px"><span style="color:#6FEDD6">•</span><span>${il(s.slice(2))}</span></div>`;
+if(/^\d+[.)]\s/.test(s)){const x=s.indexOf(' ');return`<div style="display:flex;gap:8px;margin-left:4px;margin-bottom:3px"><span style="color:#F0B27A;font-weight:700;min-width:20px">${esc(s.slice(0,x))}</span><span>${il(s.slice(x+1))}</span></div>`}
+return`<p style="margin:4px 0">${il(s)}</p>`}).join('')}
+function il(t){return esc(t).replace(/\*\*([^*]+)\*\*/g,'<strong style="color:#fff;font-weight:700">$1</strong>')}
+
+/* ═══ RENDER ═══ */
+function render(){
+const c=comp(),bg=BG.find(b=>b.k===T.bg)||BG[0],ac=T.accent,ai=T.aiColor,sc=T.uiScale;
+const btn=`linear-gradient(135deg,${ac},${dk(ac,20)})`;
+const abg=`linear-gradient(135deg,${ai},${dk(ai,30)})`;
+const hasChat=aiMsg.length>1;
+
+let h=`<div style="min-height:100vh;background:linear-gradient(160deg,${bg.c[0]} 0%,${bg.c[1]} 40%,${bg.c[2]} 70%,${bg.c[3]} 100%);zoom:${sc}">
+<div style="position:fixed;top:-120px;right:-120px;width:400px;height:400px;border-radius:50%;background:radial-gradient(circle,${bg.o1},transparent 70%);pointer-events:none"></div>
+<div style="position:fixed;bottom:-80px;left:-80px;width:300px;height:300px;border-radius:50%;background:radial-gradient(circle,${bg.o2},transparent 70%);pointer-events:none"></div>
+
+<div style="padding:28px 24px 12px;text-align:center">
+<div style="font-size:11px;letter-spacing:4px;text-transform:uppercase;color:${h2r(ac,.6)};margin-bottom:6px">Your Journey</div>
+<h1 style="font-family:'Playfair Display',serif;font-size:32px;font-weight:700;margin:0;background:linear-gradient(135deg,${ac},#fff);-webkit-background-clip:text;-webkit-text-fill-color:transparent">FitTrack</h1></div>
+
+<div style="display:flex;justify-content:center;gap:2px;padding:6px 6px 18px;flex-wrap:wrap">`;
+TABS.forEach((t,i)=>{const col=i===4?ai:i===6?'#F0B27A':ac;const a=tab===i;
+h+=`<button onclick="go(${i})" style="border-radius:12px;padding:7px 10px;font-size:11px;border:1px solid ${a?h2r(col,.3):'transparent'};background:${a?h2r(col,.15):'transparent'};color:${a?col:'rgba(255,255,255,0.35)'};font-weight:${a?600:400};display:flex;align-items:center;gap:3px"><span style="font-size:13px">${TICO[i]}</span><span class="tl">${t}</span></button>`});
+h+=`</div><div style="max-width:540px;margin:0 auto;padding:0 20px 100px">`;
+
+/* ═══ TAB 0: DASHBOARD ═══ */
+if(tab===0){
+h+=`<div style="display:flex;flex-direction:column;gap:16px">`;
+if(!D.profile.startWeight){
+h+=`<div class="c" style="text-align:center;padding:40px"><div style="font-size:42px;margin-bottom:12px">🎯</div><div style="font-size:18px;font-weight:600;margin-bottom:8px">Welcome!</div><div style="color:rgba(255,255,255,0.45);font-size:14px;line-height:1.6">Head to <strong style="color:${ac}">Profile</strong> to set up, then start logging.</div></div>`;
+}else{
+h+=`<div class="c"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px"><div><div class="lb">Current</div><div style="font-size:36px;font-weight:800;line-height:1">${c.lw}<span style="font-size:16px;font-weight:400;opacity:.4"> ${D.profile.unit}</span></div></div><div style="text-align:right"><div class="lb">Goal</div><div style="font-size:24px;font-weight:600;color:#F0B27A">${c.gw||'—'}<span style="font-size:14px;font-weight:400;opacity:.4"> ${D.profile.unit}</span></div></div></div><div style="background:rgba(255,255,255,0.06);border-radius:20px;height:10px;overflow:hidden;margin-bottom:10px"><div style="height:100%;border-radius:20px;background:${btn};width:${c.pct}%;transition:width .8s;box-shadow:0 0 12px ${h2r(ac,.4)}"></div></div><div style="display:flex;justify-content:space-between;font-size:12px;color:rgba(255,255,255,0.35)"><span>Lost: ${c.lost.toFixed(1)}</span><span>${c.pct.toFixed(0)}%</span><span>Left: ${c.rem>0?c.rem.toFixed(1):'0'}</span></div></div>`;
+if(D.entries.length>=2)h+=`<div class="c"><div class="lb">Weight Trend</div>${svgChart(D.entries,c.gw,ac)}</div>`;
+if(c.cb)h+=`<div class="c" style="display:flex;align-items:center;gap:20px"><div style="width:60px;height:60px;border-radius:16px;background:${bmiCol(c.cb)}22;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:800;color:${bmiCol(c.cb)};border:2px solid ${bmiCol(c.cb)}44">${c.cb}</div><div><div style="font-weight:600;font-size:16px">BMI: <span style="color:${bmiCol(c.cb)}">${bmiCat(c.cb)}</span></div><div style="font-size:12px;color:rgba(255,255,255,0.35);margin-top:2px">${c.lw}${D.profile.unit} · ${D.profile.height}cm</div></div></div>`;
+h+=`<div class="c"><div class="lb" style="margin-bottom:16px">Today's Nutrition</div><div style="display:flex;justify-content:space-around">${svgCircle(c.tc,c.dc,100,ac,'Calories','/'+c.dc)}${svgCircle(c.tp,150,80,'#F0B27A','Protein',c.tp+'g')}${svgCircle(c.wt,8,80,'#5DADE2','Water',c.wt+'/8')}</div></div>`;
+h+=`<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">`;
+[{ic:'⚖️',lb:'Weight',t:1},{ic:'🥗',lb:'Meal',t:2},{ic:'🤖',lb:'AI Coach',t:4}].forEach(q=>h+=`<button class="c" onclick="go(${q.t})" style="cursor:pointer;text-align:center;border:1px solid ${h2r(q.t===4?ai:ac,.15)};background:${h2r(q.t===4?ai:ac,.04)};padding:18px 10px"><div style="font-size:26px;margin-bottom:4px">${q.ic}</div><div style="font-size:12px;font-weight:600">${q.lb}</div></button>`);
+h+=`</div>`}
+h+=`</div>`}
+
+/* ═══ TAB 1: WEIGHT ═══ */
+if(tab===1){
+h+=`<div style="display:flex;flex-direction:column;gap:16px"><div class="c"><div class="lb">Log Today's Weight</div><div style="display:flex;gap:10px;margin-top:10px"><input class="i" type="number" step="0.1" id="wInp" placeholder="Weight (${D.profile.unit})" onkeydown="if(event.key==='Enter')addW()"><button onclick="addW()" style="background:${btn};color:#0a1628;border-radius:14px;padding:13px 28px;font-weight:700;font-size:15px;white-space:nowrap;box-shadow:0 4px 20px ${h2r(ac,.25)}">Save</button></div></div>`;
+h+=`<div class="c"><div class="lb">Weight History</div>`;
+if(!D.entries.length)h+=`<div style="color:rgba(255,255,255,0.25);font-size:14px;text-align:center;padding:20px">No entries yet</div>`;
+else{h+=`<div style="max-height:340px;overflow-y:auto;margin-top:10px">`;
+c.en.forEach((e,i)=>{const pr=c.en[i+1],df=pr?e.weight-pr.weight:0;
+h+=`<div style="display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid rgba(255,255,255,0.04)"><div><div style="font-weight:600;font-size:15px">${e.weight} ${D.profile.unit}</div><div style="font-size:12px;color:rgba(255,255,255,0.3)">${e.date}</div></div>`;
+if(df)h+=`<span style="font-size:13px;font-weight:600;color:${df<0?ac:'#E74C3C'};background:${df<0?h2r(ac,.1):'rgba(231,76,60,0.1)'};padding:4px 10px;border-radius:8px">${df>0?'+':''}${df.toFixed(1)}</span>`;
+h+=`<button onclick="delW('${e.date}')" style="background:rgba(231,76,60,0.1);color:#E74C3C;border-radius:8px;padding:6px 10px;font-size:12px">✕</button></div>`});
+h+=`</div>`}
+h+=`</div></div>`}
+
+/* ═══ TAB 2: MEALS ═══ */
+if(tab===2){
+h+=`<div style="display:flex;flex-direction:column;gap:16px"><div class="c"><div class="lb">Add Meal</div><div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><input class="i" id="mN" placeholder="Meal name" style="flex:1 1 55%"><input class="i" id="mCa" type="number" placeholder="Calories" style="flex:1 1 35%"><input class="i" id="mP" type="number" placeholder="Protein (g)" style="flex:1 1 30%"><input class="i" id="mCb" type="number" placeholder="Carbs (g)" style="flex:1 1 30%"><input class="i" id="mF" type="number" placeholder="Fat (g)" style="flex:1 1 30%"></div><div style="display:flex;gap:10px;margin-top:12px"><button onclick="addM()" style="background:${btn};color:#0a1628;border-radius:14px;padding:13px 28px;font-weight:700;font-size:15px;box-shadow:0 4px 20px ${h2r(ac,.25)}">Add Meal</button><button onclick="presets=!presets;render()" style="background:rgba(255,255,255,0.06);color:#fff;border:1px solid rgba(255,255,255,0.1);border-radius:14px;padding:13px 20px;font-weight:700;font-size:15px">${presets?'Hide':'Quick Add'} ⚡</button></div></div>`;
+if(presets){h+=`<div class="c"><div class="lb">Quick Add</div><div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">`;
+PRESETS.forEach((p,i)=>h+=`<button onclick="addPr(${i})" style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:12px;color:#fff"><span style="font-size:14px">${esc(p.n)}</span><span style="font-size:13px;color:${ac};font-weight:600">${p.cal} cal</span></button>`);
+h+=`</div></div>`}
+h+=`<div class="c"><div class="lb" style="margin-bottom:12px">Today's Meals (${c.tc} cal)</div>`;
+if(!c.tm.length)h+=`<div style="color:rgba(255,255,255,0.25);font-size:14px;text-align:center;padding:16px">No meals today</div>`;
+else c.tm.forEach(m=>h+=`<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px solid rgba(255,255,255,0.04)"><div><div style="font-weight:600;font-size:14px">${esc(m.name)}</div><div style="font-size:11px;color:rgba(255,255,255,0.3);margin-top:2px">P:${m.p}g · C:${m.ca}g · F:${m.f}g</div></div><div style="display:flex;align-items:center;gap:10px"><span style="font-weight:700;font-size:14px;color:${ac}">${m.cal}</span><button onclick="delM(${m.id})" style="background:rgba(231,76,60,0.1);color:#E74C3C;border-radius:8px;padding:4px 8px;font-size:12px">✕</button></div></div>`);
+h+=`</div>`;
+if(c.tm.length)h+=`<div class="c" style="display:flex;justify-content:space-around;text-align:center">${[{l:'Protein',v:c.tp,co:'#F0B27A'},{l:'Carbs',v:c.tca,co:'#5DADE2'},{l:'Fat',v:c.tf,co:'#BB8FCE'}].map(m=>`<div><div style="font-size:22px;font-weight:800;color:${m.co}">${m.v}<span style="font-size:12px;font-weight:400">g</span></div><div style="font-size:11px;color:rgba(255,255,255,0.35);margin-top:2px;text-transform:uppercase;letter-spacing:1px">${m.l}</div></div>`).join('')}</div>`;
+h+=`</div>`}
+
+/* ═══ TAB 3: WATER ═══ */
+if(tab===3){
+h+=`<div style="display:flex;flex-direction:column;gap:16px"><div class="c" style="text-align:center"><div class="lb">Today's Water</div><div style="margin:20px 0;display:flex;gap:6px;flex-wrap:wrap;justify-content:center">${Array.from({length:8},(_,i)=>`<span style="font-size:28px;opacity:${i<c.wt?1:.15};transition:all .3s;display:inline-block;transform:${i<c.wt?'scale(1)':'scale(0.85)'}">💧</span>`).join('')}</div><div style="font-size:36px;font-weight:800;color:#5DADE2;margin:10px 0">${c.wt} <span style="font-size:16px;font-weight:400;opacity:.5">/ 8</span></div><div style="font-size:13px;color:rgba(255,255,255,0.3);margin-bottom:16px">≈ ${c.wt*250} ml</div><div style="display:flex;gap:12px;justify-content:center"><button onclick="rmW()" style="background:rgba(255,255,255,0.06);color:#fff;border-radius:14px;padding:12px 24px;font-weight:700;font-size:15px">−</button><button onclick="addWt()" style="background:${btn};color:#0a1628;border-radius:14px;padding:12px 24px;font-weight:700;font-size:15px;box-shadow:0 4px 20px ${h2r(ac,.25)}">+ Add Glass</button></div></div></div>`}
+
+/* ═══ TAB 4: AI COACH ═══ */
+if(tab===4){
+h+=`<div style="display:flex;flex-direction:column;height:calc(100vh - 180px)">`;
+h+=`<div style="display:flex;gap:6px;margin-bottom:8px;background:rgba(255,255,255,0.03);border-radius:14px;padding:4px;border:1px solid rgba(255,255,255,0.06)"><button onclick="saved=false;render()" style="flex:1;padding:10px 0;border-radius:11px;background:${!saved?h2r(ai,.18):'transparent'};color:${!saved?ai:'rgba(255,255,255,0.35)'};font-weight:${!saved?700:400};font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px">💬 Chat</button><button onclick="saved=true;render()" style="flex:1;padding:10px 0;border-radius:11px;background:${saved?'rgba(240,178,122,0.18)':'transparent'};color:${saved?'#F0B27A':'rgba(255,255,255,0.35)'};font-weight:${saved?700:400};font-size:13px;display:flex;align-items:center;justify-content:center;gap:6px">📌 Saved${D.savedPlans.length?`<span style="background:rgba(240,178,122,0.25);color:#F0B27A;font-size:11px;font-weight:700;padding:2px 7px;border-radius:8px">${D.savedPlans.length}</span>`:''}</button></div>`;
+
+if(saved){
+h+=`<div style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-bottom:12px">`;
+if(!D.savedPlans.length)h+=`<div class="c" style="text-align:center;padding:48px 24px"><div style="font-size:42px;margin-bottom:12px">📌</div><div style="font-size:16px;font-weight:600;margin-bottom:6px">No saved plans</div><div style="font-size:13px;color:rgba(255,255,255,0.35)">Tap <strong style="color:#F0B27A">Save</strong> on AI responses to keep them here.</div></div>`;
+else[...D.savedPlans].reverse().forEach(p=>h+=`<div class="c" style="border:1px solid rgba(240,178,122,0.12)"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px"><div style="display:flex;align-items:center;gap:8px"><span style="width:24px;height:24px;border-radius:8px;background:rgba(240,178,122,0.15);display:flex;align-items:center;justify-content:center;font-size:12px">📌</span><span style="font-size:11px;color:rgba(255,255,255,0.3)">${esc(p.date)}</span></div><button onclick="delSv(${p.id})" style="background:rgba(231,76,60,0.1);border:1px solid rgba(231,76,60,0.15);color:#E74C3C;border-radius:8px;padding:5px 10px;font-size:11px">✕ Remove</button></div><div style="font-size:14px;line-height:1.75;color:rgba(255,255,255,0.85)">${md(p.text)}</div></div>`);
+h+=`</div>`}else{
+/* Chat messages */
+h+=`<div id="chatBox" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:12px;padding-right:4px">`;
+aiMsg.forEach((m,i)=>{
+if(m.r==='u')h+=`<div style="align-self:flex-end;max-width:82%;animation:fadeUp .3s"><div style="padding:12px 18px;border-radius:18px 18px 6px 18px;background:linear-gradient(135deg,${h2r(ac,.2)},${h2r(ac,.12)});border:1px solid ${h2r(ac,.25)};font-size:14px;color:rgba(255,255,255,0.9)">${esc(m.t)}</div></div>`;
+else{
+const isSv=D.savedPlans.some(s=>s.text===m.t);
+if(i>0)h+=`<div style="align-self:flex-start;max-width:95%;animation:fadeUp .3s"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px"><div style="display:flex;align-items:center;gap:6px"><span style="width:22px;height:22px;border-radius:8px;background:${abg};display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff">✦</span><span style="font-size:11px;color:rgba(255,255,255,0.3);font-weight:600">AI COACH</span></div><div style="display:flex;gap:4px"><button id="cp${i}" onclick="cpMsg(${i})" style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:4px 10px;color:rgba(255,255,255,0.4);font-size:11px;font-weight:600;display:flex;align-items:center;gap:4px">📋 Copy</button><button onclick="svMsg(${i})" style="background:${isSv?'rgba(240,178,122,0.15)':'rgba(255,255,255,0.04)'};border:1px solid ${isSv?'rgba(240,178,122,0.3)':'rgba(255,255,255,0.08)'};border-radius:8px;padding:4px 10px;color:${isSv?'#F0B27A':'rgba(255,255,255,0.4)'};font-size:11px;font-weight:600;display:flex;align-items:center;gap:4px">${isSv?'📌 Saved':'💾 Save'}</button></div></div><div style="padding:16px 20px;border-radius:18px 18px 18px 6px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.06);font-size:14px;line-height:1.75;color:rgba(255,255,255,0.85)">${md(m.t)}</div></div>`;
+else h+=`<div style="align-self:flex-start;max-width:95%;animation:fadeUp .3s"><div style="padding:16px 20px;border-radius:18px 18px 18px 6px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.06);font-size:14px;line-height:1.75;color:rgba(255,255,255,0.85)">${md(m.t)}</div></div>`}});
+if(aiLoad)h+=`<div style="display:flex;gap:5px;padding:18px 20px;align-items:center"><div style="display:flex;gap:4px">${[0,1,2].map(i=>`<span style="width:8px;height:8px;border-radius:50%;background:${ai};animation:pulse 1.2s ease ${i*.15}s infinite;display:inline-block"></span>`).join('')}</div><span style="font-size:13px;color:rgba(255,255,255,0.3);margin-left:8px">Thinking...</span></div>`;
+h+=`<div id="chatEnd"></div></div>`;
+
+/* Moods - collapsible */
+if(!hasChat){
+h+=`<div style="padding:8px 0 4px"><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center">`;
+MOODS.forEach(m=>{const a=selMoods.includes(m.l);h+=`<button onclick="tgM('${m.l}')" style="border-radius:20px;padding:6px 12px;font-size:12px;display:flex;align-items:center;gap:4px;border:1px solid ${a?m.c+'55':'rgba(255,255,255,0.06)'};background:${a?m.c+'22':'rgba(255,255,255,0.03)'};color:${a?m.c:'rgba(255,255,255,0.45)'};font-weight:${a?600:400}">${m.e} ${m.l}</button>`});
+h+=`</div></div>`}else{
+h+=`<div style="padding:4px 0"><button onclick="moods=!moods;render()" style="background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:12px;padding:6px 14px;color:rgba(255,255,255,0.35);font-size:12px;display:flex;align-items:center;gap:6px;margin:0 auto">${moods?'Hide moods ▲':'😊 Moods ▼'}${selMoods.length?`<span style="background:${h2r(ac,.15)};color:${ac};font-size:11px;padding:1px 6px;border-radius:6px">${selMoods.length}</span>`:''}</button>`;
+if(moods){h+=`<div style="padding:6px 0;display:flex;gap:6px;flex-wrap:wrap;justify-content:center">`;
+MOODS.forEach(m=>{const a=selMoods.includes(m.l);h+=`<button onclick="tgM('${m.l}')" style="border-radius:20px;padding:6px 12px;font-size:12px;display:flex;align-items:center;gap:4px;border:1px solid ${a?m.c+'55':'rgba(255,255,255,0.06)'};background:${a?m.c+'22':'rgba(255,255,255,0.03)'};color:${a?m.c:'rgba(255,255,255,0.45)'};font-weight:${a?600:400}">${m.e} ${m.l}</button>`});
+h+=`</div>`}h+=`</div>`}
+
+/* Quick prompts */
+h+=`<div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:6px">`;
+['Full meal plan','Healthy snacks','Dinner ideas','Post-workout','Low cal comfort'].forEach(q=>h+=`<button onclick="sendAi('${q}')" style="border-radius:14px;padding:7px 14px;font-size:12px;white-space:nowrap;flex-shrink:0;background:${h2r(ai,.06)};border:1px solid ${h2r(ai,.15)};color:${h2r(ai,.7)};${aiLoad?'opacity:.4;pointer-events:none':''}">${q}</button>`);
+h+=`</div>`;
+
+/* Input */
+h+=`<div style="display:flex;gap:8px;padding-top:2px"><input class="i" id="aiIn" placeholder="${selMoods.length?'Feeling '+selMoods.join(', ')+'...':'How are you feeling?'}" onkeydown="if(event.key==='Enter'&&!aiLoad)sendAi()" style="flex:1;border-radius:16px;${aiLoad?'opacity:.5':''}"><button onclick="sendAi()" style="background:${abg};color:#0a1628;border-radius:16px;padding:12px 20px;font-weight:700;font-size:18px;box-shadow:0 4px 20px ${h2r(ai,.25)};${aiLoad?'opacity:.4;pointer-events:none':''}">↑</button></div>`}
+h+=`</div>`}
+
+/* ═══ TAB 5: PROFILE ═══ */
+if(tab===5){
+const tdee=c.tdee;
+h+=`<div style="display:flex;flex-direction:column;gap:16px">`;
+h+=`<div class="c" style="border:1px solid ${h2r(ac,.12)}"><div style="display:flex;align-items:center;gap:12px;margin-bottom:18px"><div style="width:48px;height:48px;border-radius:16px;background:${h2r(ac,.15)};display:flex;align-items:center;justify-content:center;font-size:24px;border:1px solid ${h2r(ac,.2)}">👤</div><div><div style="font-weight:700;font-size:18px">${D.profile.name||'Your Profile'}</div><div style="font-size:12px;color:rgba(255,255,255,0.3)">Body stats & goals</div></div></div>`;
+h+=`<div style="display:flex;flex-direction:column;gap:12px">
+<div><div class="lb">Name</div><input class="i" value="${esc(D.profile.name)}" onchange="up('name',this.value)"></div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><div><div class="lb">Start Weight</div><input class="i" type="number" step="0.1" value="${D.profile.startWeight}" placeholder="85" onchange="up('startWeight',this.value)"></div><div><div class="lb">Goal Weight</div><input class="i" type="number" step="0.1" value="${D.profile.goalWeight}" placeholder="72" onchange="up('goalWeight',this.value)"></div></div>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><div><div class="lb">Height (cm)</div><input class="i" type="number" value="${D.profile.height}" placeholder="175" onchange="up('height',this.value)"></div><div><div class="lb">Unit</div><select class="i" style="appearance:none" onchange="up('unit',this.value)"><option value="kg"${D.profile.unit==='kg'?' selected':''}>Kilograms</option><option value="lbs"${D.profile.unit==='lbs'?' selected':''}>Pounds</option></select></div></div>
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px"><div><div class="lb">Age</div><input class="i" type="number" value="${D.profile.age}" placeholder="28" onchange="up('age',this.value)"></div><div><div class="lb">Gender</div><select class="i" style="appearance:none" onchange="up('gender',this.value)"><option value="male"${D.profile.gender==='male'?' selected':''}>Male</option><option value="female"${D.profile.gender==='female'?' selected':''}>Female</option></select></div><div><div class="lb">Activity</div><select class="i" style="appearance:none;font-size:13px" onchange="up('activity',this.value)">${ACTS.map(a=>`<option value="${a.k}"${D.profile.activity===a.k?' selected':''}>${a.l}</option>`).join('')}</select></div></div>
+<div><div class="lb">Daily Calorie Target</div><input class="i" type="number" value="${D.profile.dailyCal}" placeholder="2000" onchange="up('dailyCal',this.value)"></div></div></div>`;
+
+/* TDEE */
+h+=`<div class="c" style="border:1px solid ${h2r(ac,.15)};background:${h2r(ac,.03)}"><div style="display:flex;align-items:center;gap:10px;margin-bottom:16px"><span style="width:36px;height:36px;border-radius:12px;background:${h2r(ac,.12)};display:flex;align-items:center;justify-content:center;font-size:18px">🔥</span><div><div style="font-weight:700;font-size:16px">Calorie Calculator</div><div style="font-size:12px;color:rgba(255,255,255,0.35)">Mifflin-St Jeor</div></div></div>`;
+if(!tdee)h+=`<div style="text-align:center;padding:16px 0;font-size:14px;color:rgba(255,255,255,0.4)">Fill in <strong style="color:${ac}">weight</strong>, <strong style="color:${ac}">height</strong>, and <strong style="color:${ac}">age</strong> to calculate.</div>`;
+else{
+const al=ACTS.find(a=>a.k===D.profile.activity);
+h+=`<div style="font-size:12px;color:rgba(255,255,255,0.35);margin-bottom:14px;padding:8px 12px;background:rgba(255,255,255,0.03);border-radius:10px;border:1px solid rgba(255,255,255,0.04)">Activity: <strong style="color:rgba(255,255,255,0.6)">${al?.l}</strong> — ${al?.d}</div>`;
+h+=`<div style="display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid rgba(255,255,255,0.06)"><div><div style="font-size:14px;font-weight:600">BMR</div><div style="font-size:11px;color:rgba(255,255,255,0.3)">At rest</div></div><div style="font-size:20px;font-weight:800;color:rgba(255,255,255,0.5)">${tdee.bmr}</div></div>`;
+h+=`<div style="display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-bottom:1px solid rgba(255,255,255,0.06)"><div><div style="font-size:14px;font-weight:700;color:${ac}">TDEE</div><div style="font-size:11px;color:rgba(255,255,255,0.3)">Maintenance</div></div><div style="font-size:24px;font-weight:800;color:${ac}">${tdee.tdee}</div></div>`;
+h+=`<div style="margin-top:16px"><div class="lb" style="margin-bottom:10px">Choose Your Goal</div>`;
+[{l:'Maintain',v:tdee.m,d:'0/week',co:ac,ic:'⚖️'},{l:'Mild Loss',v:tdee.ml,d:'~0.25/week',co:'#F4D03F',ic:'🔽'},{l:'Weight Loss',v:tdee.l,d:'~0.5/week',co:'#F0B27A',ic:'⬇️'},{l:'Aggressive',v:tdee.al,d:'~0.75/week',co:'#E74C3C',ic:'🔻'}].forEach(o=>{const a=+D.profile.dailyCal===o.v;
+h+=`<button onclick="up('dailyCal','${o.v}')" style="display:flex;align-items:center;justify-content:space-between;width:100%;padding:14px 16px;margin-bottom:8px;background:${a?o.co+'15':'rgba(255,255,255,0.02)'};border:1px solid ${a?o.co+'44':'rgba(255,255,255,0.06)'};border-radius:14px"><div style="display:flex;align-items:center;gap:12px"><span style="font-size:18px">${o.ic}</span><div style="text-align:left"><div style="font-size:14px;font-weight:600;color:${a?o.co:'rgba(255,255,255,0.8)'}">${o.l}</div><div style="font-size:11px;color:rgba(255,255,255,0.3)">${o.d}</div></div></div><div style="display:flex;align-items:center;gap:8px"><span style="font-size:18px;font-weight:800;color:${a?o.co:'rgba(255,255,255,0.6)'}">${o.v}</span><span style="font-size:11px;color:rgba(255,255,255,0.3)">cal</span>${a?`<span style="width:8px;height:8px;border-radius:50%;background:${o.co};box-shadow:0 0 8px ${o.co}66"></span>`:''}</div></button>`});
+h+=`</div>`}
+h+=`</div>`;
+h+=`<div class="c"><div class="lb" style="margin-bottom:14px">Data</div><div style="font-size:13px;color:rgba(255,255,255,0.35);margin-bottom:14px">${D.entries.length} weights · ${D.meals.length} meals · ${D.savedPlans.length} saved</div><button onclick="if(confirm('Reset all data?')){D=JSON.parse(JSON.stringify(DEF_DATA));sv();render()}" style="background:rgba(231,76,60,0.15);color:#E74C3C;border:1px solid rgba(231,76,60,0.3);border-radius:14px;padding:13px 28px;font-weight:700;font-size:15px">Reset All Data</button></div></div>`}
+
+/* ═══ TAB 6: SETTINGS ═══ */
+if(tab===6){
+h+=`<div style="display:flex;flex-direction:column;gap:16px">`;
+
+/* API Key */
+h+=`<div class="c" style="border:1px solid ${h2r(ac,.15)};background:${h2r(ac,.03)}"><div style="display:flex;align-items:center;gap:10px;margin-bottom:16px"><span style="width:36px;height:36px;border-radius:12px;background:${h2r(ac,.12)};display:flex;align-items:center;justify-content:center;font-size:18px">🔑</span><div><div style="font-weight:700;font-size:16px">AI Coach API Key</div><div style="font-size:12px;color:rgba(255,255,255,0.35)">Get from openrouter.ai (free)</div></div></div>`;
+h+=`<div id="keyArea" style="display:flex;gap:8px">`;
+if(D.apiKey){h+=`<div class="i" style="flex:1;font-size:13px;display:flex;align-items:center;justify-content:space-between;color:rgba(255,255,255,0.4)"><span>${D.apiKey.slice(0,8)}${'•'.repeat(16)}${D.apiKey.slice(-4)}</span><button onclick="D.apiKey='';sv();render()" style="background:rgba(231,76,60,0.15);border:1px solid rgba(231,76,60,0.2);color:#E74C3C;border-radius:8px;padding:4px 10px;font-size:11px;font-weight:600">Remove</button></div>`}
+else{h+=`<input class="i" type="text" id="keyIn" placeholder="Paste sk-or-... key" style="flex:1;font-size:13px" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"><button onclick="svKey()" style="background:${btn};color:#0a1628;border-radius:12px;padding:10px 18px;font-weight:700;font-size:13px;white-space:nowrap;box-shadow:0 4px 15px ${h2r(ac,.25)}">Save</button>`}
+h+=`</div><div style="margin-top:10px;display:flex;align-items:center;gap:8px">${D.apiKey?`<span style="width:8px;height:8px;border-radius:50%;background:#2ECC71;box-shadow:0 0 8px rgba(46,204,113,0.5)"></span><span style="font-size:12px;color:#2ECC71;font-weight:600">Active</span>`:`<span style="width:8px;height:8px;border-radius:50%;background:#E74C3C;box-shadow:0 0 8px rgba(231,76,60,0.5)"></span><span style="font-size:12px;color:#E74C3C;font-weight:600">No key set</span>`}</div></div>`;
+
+/* UI Scale */
+h+=`<div class="c" style="border:1px solid rgba(240,178,122,0.12)"><div style="display:flex;align-items:center;gap:10px;margin-bottom:16px"><span style="width:36px;height:36px;border-radius:12px;background:rgba(240,178,122,0.12);display:flex;align-items:center;justify-content:center;font-size:18px">🔎</span><div><div style="font-weight:700;font-size:16px">UI Scale</div><div style="font-size:12px;color:rgba(255,255,255,0.35)">Bigger or smaller</div></div></div><div style="display:flex;align-items:center;gap:14px"><span style="font-size:13px;color:rgba(255,255,255,0.3);font-weight:600">A</span><input type="range" min="0.75" max="1.35" step="0.05" value="${T.uiScale}" oninput="T.uiScale=+this.value;svt();render()"><span style="font-size:20px;color:rgba(255,255,255,0.3);font-weight:800">A</span></div><div style="text-align:center;margin-top:10px;font-size:13px;color:rgba(255,255,255,0.4);font-weight:600">${Math.round(T.uiScale*100)}%</div></div>`;
+
+/* BG Theme */
+h+=`<div class="c"><div style="display:flex;align-items:center;gap:10px;margin-bottom:16px"><span style="width:36px;height:36px;border-radius:12px;background:rgba(255,255,255,0.06);display:flex;align-items:center;justify-content:center;font-size:18px">🎨</span><div><div style="font-weight:700;font-size:16px">Background</div></div></div><div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">`;
+BG.forEach(b=>{const a=T.bg===b.k;h+=`<button onclick="T.bg='${b.k}';svt();render()" style="display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:14px;border:2px solid ${a?ac:'rgba(255,255,255,0.06)'};background:${a?'rgba(255,255,255,0.08)':'rgba(255,255,255,0.02)'};color:#fff;text-align:left"><div style="width:32px;height:32px;border-radius:10px;background:linear-gradient(135deg,${b.c[0]},${b.c[2]});border:1px solid rgba(255,255,255,0.1)"></div><div style="font-size:13px;font-weight:${a?700:500};color:${a?ac:'rgba(255,255,255,0.7)'}">${b.l}</div>${a?`<span style="margin-left:auto;width:8px;height:8px;border-radius:50%;background:${ac}"></span>`:''}</button>`});
+h+=`</div></div>`;
+
+/* AI Color */
+h+=`<div class="c"><div style="display:flex;align-items:center;gap:10px;margin-bottom:16px"><span style="width:36px;height:36px;border-radius:12px;background:${h2r(ai,.12)};display:flex;align-items:center;justify-content:center;font-size:18px">🤖</span><div><div style="font-weight:700;font-size:16px">AI Coach Color</div></div></div><div style="display:flex;gap:8px;flex-wrap:wrap">`;
+AIC.forEach(co=>{const a=T.aiColor===co.h;h+=`<button onclick="T.aiColor='${co.h}';svt();render()" style="width:42px;height:42px;border-radius:14px;background:linear-gradient(135deg,${co.h},${dk(co.h,25)});border:3px solid ${a?'#fff':'transparent'};${a?`box-shadow:0 0 16px ${h2r(co.h,.5)};transform:scale(1.1)`:''};display:flex;align-items:center;justify-content:center">${a?'<span style="color:#fff;font-size:16px;text-shadow:0 1px 3px rgba(0,0,0,0.5)">✓</span>':''}</button>`});
+h+=`</div></div>`;
+
+/* Backup */
+h+=`<div class="c" style="border:1px solid rgba(111,237,214,0.15);background:rgba(111,237,214,0.03)"><div style="display:flex;align-items:center;gap:10px;margin-bottom:16px"><span style="width:36px;height:36px;border-radius:12px;background:rgba(111,237,214,0.12);display:flex;align-items:center;justify-content:center;font-size:18px">💾</span><div><div style="font-weight:700;font-size:16px">Backup &amp; Restore</div><div style="font-size:12px;color:rgba(255,255,255,0.35)">Never lose your data</div></div></div>
+<textarea id="bkCode" class="i" rows="3" placeholder="Backup code..." style="font-size:11px;resize:none;margin-bottom:10px;-webkit-user-select:text;user-select:text"></textarea>
+<div style="display:flex;gap:8px;margin-bottom:8px"><button onclick="doExp()" style="flex:1;background:${btn};color:#0a1628;border-radius:12px;padding:12px;font-weight:700;font-size:13px;box-shadow:0 4px 15px ${h2r(ac,.25)}">📤 Export</button><button onclick="doImp()" style="flex:1;background:rgba(255,255,255,0.06);color:#fff;border:1px solid rgba(255,255,255,0.1);border-radius:12px;padding:12px;font-weight:700;font-size:13px">📥 Import</button></div>
+<div id="bkStat" style="font-size:12px;color:rgba(111,237,214,0.7);min-height:16px"></div>
+<div style="font-size:11px;color:rgba(255,255,255,0.2);margin-top:8px;line-height:1.5">Tap <strong>Export</strong> → save the code somewhere safe. If data gets wiped → paste → <strong>Import</strong>.</div></div>`;
+
+/* Reset Theme */
+h+=`<div class="c"><button onclick="T=JSON.parse(JSON.stringify(DEF_THEME));svt();render()" style="background:rgba(255,255,255,0.06);color:rgba(255,255,255,0.6);border:1px solid rgba(255,255,255,0.1);border-radius:14px;padding:13px 28px;font-weight:700;font-size:15px;width:100%">Reset Theme</button></div></div>`}
+
+h+=`</div></div>`;
+document.getElementById('app').innerHTML=h;
+if(tab===4&&!saved){const e=document.getElementById('chatEnd');if(e)e.scrollIntoView({behavior:'smooth'})}
+}
+
+/* ═══ ACTIONS ═══ */
+function go(i){tab=i;render()}
+function up(k,v){D.profile[k]=v;sv();render()}
+function addW(){const i=document.getElementById('wInp'),w=+(i?.value);if(!w)return;const x=D.entries.findIndex(e=>e.date===td());if(x>=0)D.entries[x].weight=w;else D.entries.push({date:td(),weight:w});sv();render()}
+function delW(d){D.entries=D.entries.filter(e=>e.date!==d);sv();render()}
+function addM(){const n=document.getElementById('mN')?.value,ca=document.getElementById('mCa')?.value;if(!n||!ca)return;D.meals.push({name:n,cal:+ca,p:+(document.getElementById('mP')?.value||0),ca:+(document.getElementById('mCb')?.value||0),f:+(document.getElementById('mF')?.value||0),date:td(),id:Date.now()});sv();render()}
+function addPr(i){const p=PRESETS[i];D.meals.push({name:p.n,cal:p.cal,p:p.p,ca:p.ca,f:p.f,date:td(),id:Date.now()});sv();render()}
+function delM(id){D.meals=D.meals.filter(m=>m.id!==id);sv();render()}
+function addWt(){D.waterLog[td()]=(D.waterLog[td()]||0)+1;sv();render()}
+function rmW(){D.waterLog[td()]=Math.max(0,(D.waterLog[td()]||0)-1);sv();render()}
+function tgM(l){const i=selMoods.indexOf(l);if(i>=0)selMoods.splice(i,1);else selMoods.push(l);render()}
+
+/* AI key save - no re-render, direct DOM update */
+function svKey(){
+const i=document.getElementById('keyIn');if(!i)return;
+const v=i.value.trim();if(!v)return;
+D.apiKey=v;sv();
+const area=document.getElementById('keyArea');
+if(area){const masked=v.slice(0,8)+'••••••••••••••••'+v.slice(-4);
+area.innerHTML=`<div class="i" style="flex:1;font-size:13px;display:flex;align-items:center;justify-content:space-between;color:rgba(255,255,255,0.4)"><span>${masked}</span><button id="rmKey" style="background:rgba(231,76,60,0.15);border:1px solid rgba(231,76,60,0.2);color:#E74C3C;border-radius:8px;padding:4px 10px;font-size:11px;font-weight:600">Remove</button></div>`;
+document.getElementById('rmKey').onclick=()=>{D.apiKey='';sv();render()}}}
+
+function svMsg(i){const m=aiMsg[i];if(!m||D.savedPlans.some(s=>s.text===m.t))return;D.savedPlans.push({id:Date.now(),text:m.t,date:new Date().toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit'})});sv();render()}
+function delSv(id){D.savedPlans=D.savedPlans.filter(p=>p.id!==id);sv();render()}
+function cpMsg(i){const m=aiMsg[i];if(!m)return;const t=m.t;
+if(navigator.clipboard?.writeText){navigator.clipboard.writeText(t).then(()=>{const b=document.getElementById('cp'+i);if(b){b.innerHTML='✅ Copied!';setTimeout(()=>{b.innerHTML='📋 Copy'},2000)}}).catch(()=>fbCp(t,i))}else fbCp(t,i)}
+function fbCp(t,i){const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;left:-9999px';document.body.appendChild(a);a.select();try{document.execCommand('copy');const b=document.getElementById('cp'+i);if(b){b.innerHTML='✅ Copied!';setTimeout(()=>{b.innerHTML='📋 Copy'},2000)}}catch{}document.body.removeChild(a)}
+
+/* Export/Import */
+function doExp(){const code=btoa(unescape(encodeURIComponent(JSON.stringify({d:D,t:T,v:3}))));const el=document.getElementById('bkCode');if(el){el.value=code;el.select();try{navigator.clipboard.writeText(code).then(()=>{document.getElementById('bkStat').textContent='✅ Copied!'}).catch(()=>{document.getElementById('bkStat').textContent='✅ Ready — copy manually!'})}catch{document.getElementById('bkStat').textContent='✅ Ready — copy manually!'}}}
+function doImp(){const el=document.getElementById('bkCode');if(!el?.value.trim())return;try{const j=decodeURIComponent(escape(atob(el.value.trim())));const b=JSON.parse(j);if(b.d){D=b.d;if(!D.savedPlans)D.savedPlans=[];sv()}if(b.t){T=b.t;svt()}document.getElementById('bkStat').textContent='✅ Restored!';setTimeout(render,800)}catch{document.getElementById('bkStat').textContent='❌ Invalid code'}}
+
+/* AI */
+function buildCtx(){const c=comp(),p=[];
+if(D.profile.name)p.push('User: '+D.profile.name);
+if(c.lw)p.push('Weight: '+c.lw+D.profile.unit);
+if(c.gw)p.push('Goal: '+c.gw+D.profile.unit);
+if(c.cb)p.push('BMI: '+c.cb+' ('+bmiCat(c.cb)+')');
+p.push('Daily target: '+c.dc+' kcal');
+if(c.tc>0)p.push('Eaten today: '+c.tc+' cal (P:'+c.tp+'g C:'+c.tca+'g F:'+c.tf+'g)');
+p.push('Water: '+c.wt+'/8');
+const rem=c.dc-c.tc;if(rem>0)p.push('Remaining: ~'+rem+' kcal');
+if(c.tdee)p.push('TDEE: '+c.tdee.tdee+' | BMR: '+c.tdee.bmr);
+return p.join('\n')}
+
+async function sendAi(override){
+const inp=document.getElementById('aiIn');
+const txt=override||inp?.value?.trim()||'';
+if(!txt&&!selMoods.length)return;
+let full=txt;
+if(selMoods.length)full='I\'m feeling: '+selMoods.join(', ')+(txt?'. '+txt:'');
+aiMsg.push({r:'u',t:full});
+if(inp)inp.value='';
+selMoods=[];moods=false;aiLoad=true;render();
+
+if(!D.apiKey){aiMsg.push({r:'a',t:'⚠️ **No API key!**\n\nGo to **Settings** → paste your OpenRouter key.\n\n### Free key:\n1. Go to **openrouter.ai**\n2. Sign up\n3. Keys → Create\n4. Paste in Settings'});aiLoad=false;render();return}
+
+const sys='You are a friendly nutrition coach inside FitTrack. Recommend specific foods/meals, create meal plans (breakfast, snack, lunch, snack, dinner) with calories and macros. Stay aligned with weight loss goals.\n\nUser stats:\n'+buildCtx()+'\n\nBe warm & concise. Use **bold** for food names, ### for headers. Match food to mood. Under 400 words unless full meal plan.';
+const hist=aiMsg.slice(-20).filter(m=>m.r!=='s').map(m=>({role:m.r==='a'?'assistant':'user',content:m.t}));
+
+try{const res=await fetch('https://openrouter.ai/api/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+D.apiKey},body:JSON.stringify({model:'arcee-ai/trinity-large-preview:free',max_tokens:1000,messages:[{role:'system',content:sys},...hist],provider:{data_collection:'allow',allow_fallbacks:true}})});
+const r=await res.json();
+if(r.error)aiMsg.push({r:'a',t:'⚠️ **Error:** '+esc(r.error.message||JSON.stringify(r.error))});
+else aiMsg.push({r:'a',t:r.choices?.[0]?.message?.content||'Sorry, try again!'});
+}catch{aiMsg.push({r:'a',t:'Connection error. Check internet.'})}
+aiLoad=false;render()}
+
+/* ═══ INIT ═══ */
+(async()=>{
+D=await DB.loadData(DEF_DATA);
+T=await DB.loadTheme(DEF_THEME);
+if(!D.savedPlans)D.savedPlans=[];
+render();
+/* Auto-save */
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'){sv();svt()}});
+window.addEventListener('beforeunload',()=>{sv();svt()});
+window.addEventListener('pagehide',()=>{sv();svt()});
+setInterval(()=>{sv();svt()},10000);
+})();
+
+/* PWA */
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+let dp=null;
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();dp=e;
+const b=document.createElement('div');b.id='ib';
+b.innerHTML=`<div style="position:fixed;bottom:20px;left:20px;right:20px;z-index:9999;background:linear-gradient(135deg,rgba(15,32,48,0.97),rgba(10,22,40,0.97));border:1px solid rgba(111,237,214,0.25);border-radius:20px;padding:18px 20px;backdrop-filter:blur(20px);box-shadow:0 8px 40px rgba(0,0,0,0.5);animation:fadeUp .4s;display:flex;align-items:center;gap:14px"><div style="font-size:24px">📱</div><div style="flex:1"><div style="font-weight:700;font-size:15px">Install FitTrack</div><div style="font-size:12px;color:rgba(255,255,255,0.4)">Add to home screen</div></div><button onclick="dp.prompt();dp=null;document.getElementById('ib')?.remove()" style="background:linear-gradient(135deg,#6FEDD6,#44D7B6);color:#0a1628;border:none;border-radius:12px;padding:10px 18px;font-weight:700;font-size:13px">Install</button><button onclick="this.parentElement.parentElement.remove()" style="background:none;border:none;color:rgba(255,255,255,0.3);font-size:18px;padding:4px">✕</button></div>`;
+document.body.appendChild(b)});
+</script>
+</body>
+</html>
